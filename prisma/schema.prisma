@@ -1,0 +1,380 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+// ─── Enums ──────────────────────────────────────────────
+
+enum Role {
+  customer
+  staff
+  admin
+}
+
+enum OrderStatus {
+  quote_requested
+  reviewed
+  quoted
+  paid
+  printing
+  post_processing
+  shipped
+  delivered
+  cancelled
+}
+
+enum QuoteStatus {
+  pending
+  reviewed
+  sent
+  accepted
+  rejected
+  expired
+}
+
+enum Material {
+  PLA
+  ABS
+  PETG
+  TPU
+  ASA
+  NYLON
+  RESIN_STANDARD
+  RESIN_ABS_LIKE
+  CARBON_FIBER
+  METAL_PLA
+}
+
+enum Finish {
+  raw
+  sanded
+  primed
+  painted
+  polished
+}
+
+// ─── Models ─────────────────────────────────────────────
+
+model User {
+  id            String    @id @default(cuid())
+  name          String?
+  email         String    @unique
+  emailVerified DateTime?
+  image         String?
+  phone         String?
+  company       String?
+  role          Role      @default(customer)
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  accounts Account[]
+  sessions Session[]
+  orders   Order[]
+  quotes   Quote[]
+  files    UploadedFile[]
+  addresses Address[]
+  reviews   Review[]
+
+  @@index([email])
+  @@map("users")
+}
+
+model Account {
+  id                String  @id @default(cuid())
+  userId            String
+  type              String
+  provider          String
+  providerAccountId String
+  refresh_token     String? @db.Text
+  access_token      String? @db.Text
+  expires_at        Int?
+  token_type        String?
+  scope             String?
+  id_token          String? @db.Text
+  session_state     String?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, providerAccountId])
+  @@map("accounts")
+}
+
+model Session {
+  id           String   @id @default(cuid())
+  sessionToken String   @unique
+  userId       String
+  expires      DateTime
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("sessions")
+}
+
+model VerificationToken {
+  identifier String
+  token      String   @unique
+  expires    DateTime
+
+  @@unique([identifier, token])
+  @@map("verification_tokens")
+}
+
+model Address {
+  id         String   @id @default(cuid())
+  userId     String
+  line1      String
+  line2      String?
+  city       String
+  state      String
+  postalCode String
+  country    String   @default("US")
+  isDefault  Boolean  @default(false)
+  createdAt  DateTime @default(now())
+
+  user   User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  orders Order[]
+
+  @@map("addresses")
+}
+
+model UploadedFile {
+  id           String   @id @default(cuid())
+  userId       String
+  filename     String
+  originalName String
+  mimeType     String
+  size         Int
+  s3Key        String   @unique
+  s3Bucket     String
+  previewUrl   String?
+  status       String   @default("uploaded") // uploaded | scanned | approved | rejected
+  metadata     Json?    // dimensions, volume, etc.
+  createdAt    DateTime @default(now())
+
+  user   User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  quotes Quote[]
+  orders Order[]
+
+  @@index([userId])
+  @@map("uploaded_files")
+}
+
+model Quote {
+  id          String      @id @default(cuid())
+  userId      String
+  fileId      String?
+  status      QuoteStatus @default(pending)
+  material    Material    @default(PLA)
+  finish      Finish      @default(raw)
+  quantity    Int         @default(1)
+  color       String?
+  notes       String?     @db.Text
+  width       Float?
+  height      Float?
+  depth       Float?
+  volume      Float?
+  // Admin fields
+  unitPrice   Decimal?    @db.Decimal(10, 2)
+  totalPrice  Decimal?    @db.Decimal(10, 2)
+  currency    String      @default("USD")
+  validUntil  DateTime?
+  adminNotes  String?     @db.Text
+  reviewedBy  String?
+  reviewedAt  DateTime?
+  sentAt      DateTime?
+  expiresAt   DateTime?
+  createdAt   DateTime    @default(now())
+  updatedAt   DateTime    @updatedAt
+
+  user  User          @relation(fields: [userId], references: [id])
+  file  UploadedFile? @relation(fields: [fileId], references: [id])
+  order Order?
+
+  @@index([userId])
+  @@index([status])
+  @@map("quotes")
+}
+
+model Order {
+  id              String      @id @default(cuid())
+  orderNumber     String      @unique @default(cuid())
+  userId          String
+  quoteId         String?     @unique
+  fileId          String?
+  addressId       String?
+  status          OrderStatus @default(quote_requested)
+  material        Material    @default(PLA)
+  finish          Finish      @default(raw)
+  quantity        Int         @default(1)
+  color           String?
+  notes           String?     @db.Text
+  unitPrice       Decimal     @db.Decimal(10, 2) @default(0)
+  totalPrice      Decimal     @db.Decimal(10, 2) @default(0)
+  currency        String      @default("USD")
+  // Payment
+  stripeSessionId    String?
+  stripePaymentId    String?
+  paidAt             DateTime?
+  // Shipping
+  shippingCarrier    String?
+  trackingNumber     String?
+  shippingLabelUrl   String?
+  estimatedDelivery  DateTime?
+  shippedAt          DateTime?
+  deliveredAt        DateTime?
+  // Production
+  productionNotes    String?  @db.Text
+  assignedTo         String?
+  printStartedAt     DateTime?
+  printCompletedAt   DateTime?
+  // Meta
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  user       User          @relation(fields: [userId], references: [id])
+  quote      Quote?        @relation(fields: [quoteId], references: [id])
+  file       UploadedFile? @relation(fields: [fileId], references: [id])
+  address    Address?      @relation(fields: [addressId], references: [id])
+  statusLogs OrderStatusLog[]
+  invoice    Invoice?
+  review     Review?
+
+  @@index([userId])
+  @@index([status])
+  @@index([orderNumber])
+  @@map("orders")
+}
+
+model OrderStatusLog {
+  id        String      @id @default(cuid())
+  orderId   String
+  status    OrderStatus
+  note      String?
+  changedBy String?
+  createdAt DateTime    @default(now())
+
+  order Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  @@index([orderId])
+  @@map("order_status_logs")
+}
+
+model Invoice {
+  id          String   @id @default(cuid())
+  orderId     String   @unique
+  invoiceNumber String @unique
+  subtotal    Decimal  @db.Decimal(10, 2)
+  tax         Decimal  @db.Decimal(10, 2)
+  total       Decimal  @db.Decimal(10, 2)
+  currency    String   @default("USD")
+  pdfUrl      String?
+  issuedAt    DateTime @default(now())
+  dueAt       DateTime?
+  paidAt      DateTime?
+
+  order Order @relation(fields: [orderId], references: [id])
+
+  @@map("invoices")
+}
+
+model Review {
+  id        String   @id @default(cuid())
+  userId    String
+  orderId   String   @unique
+  rating    Int      // 1-5
+  title     String?
+  body      String?  @db.Text
+  isPublic  Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  user  User  @relation(fields: [userId], references: [id])
+  order Order @relation(fields: [orderId], references: [id])
+
+  @@map("reviews")
+}
+
+model Material_Pricing {
+  id          String   @id @default(cuid())
+  material    Material @unique
+  pricePerCm3 Decimal  @db.Decimal(10, 4)
+  minPrice    Decimal  @db.Decimal(10, 2)
+  leadDays    Int      @default(3)
+  isActive    Boolean  @default(true)
+  updatedAt   DateTime @updatedAt
+
+  @@map("material_pricing")
+}
+
+model Service {
+  id          String   @id @default(cuid())
+  slug        String   @unique
+  name        String
+  description String   @db.Text
+  icon        String?
+  imageUrl    String?
+  isActive    Boolean  @default(true)
+  sortOrder   Int      @default(0)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@map("services")
+}
+
+model Testimonial {
+  id         String   @id @default(cuid())
+  author     String
+  company    String?
+  avatarUrl  String?
+  content    String   @db.Text
+  rating     Int      @default(5)
+  isActive   Boolean  @default(true)
+  sortOrder  Int      @default(0)
+  createdAt  DateTime @default(now())
+
+  @@map("testimonials")
+}
+
+model NewsletterSubscriber {
+  id          String   @id @default(cuid())
+  email       String   @unique
+  isActive    Boolean  @default(true)
+  subscribedAt DateTime @default(now())
+
+  @@map("newsletter_subscribers")
+}
+
+model ContactMessage {
+  id        String   @id @default(cuid())
+  name      String
+  email     String
+  subject   String?
+  message   String   @db.Text
+  isRead    Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  @@map("contact_messages")
+}
+
+model BlogPost {
+  id          String   @id @default(cuid())
+  slug        String   @unique
+  title       String
+  excerpt     String?
+  content     String   @db.Text
+  coverImage  String?
+  authorId    String?
+  isPublished Boolean  @default(false)
+  publishedAt DateTime?
+  tags        String[]
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@index([slug])
+  @@index([isPublished])
+  @@map("blog_posts")
+}
